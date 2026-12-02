@@ -779,7 +779,7 @@ let currentWeek = Math.max(...WEEKS_WITH_DATA);
 let currentConf = "TT";
 let currentIdx = 0;
 let currentPosIdx = 0;
-let currentMode = "matchups"; // "matchups" | "season"
+let currentMode = "playoffs"; // "playoffs" | "matchups" | "midseason" (Season Recap) | "stats"
 let awardsWeek = Math.max(...WEEKS_WITH_DATA);
 
 const posFullName = {QB:'Quarterbacks', RB:'Running Backs', WR:'Wide Receivers', TE:'Tight Ends',
@@ -908,7 +908,7 @@ function confMatchups(conf) {
 function renderModeToggle() {
   const el = document.getElementById('modeToggle');
   el.innerHTML = '';
-  [['matchups', 'Matchups'], ['season', 'Season Hub'], ['midseason', 'Midseason'], ['playoffs', 'Playoffs'], ['stats', 'League Stats']].forEach(([mode, label]) => {
+  [['playoffs', 'Playoffs'], ['matchups', 'Matchups'], ['midseason', 'Season Recap'], ['stats', 'League Stats']].forEach(([mode, label]) => {
     const btn = document.createElement('button');
     btn.className = 'mode-btn' + (mode === currentMode ? ' active' : '');
     btn.textContent = label;
@@ -1554,7 +1554,7 @@ function renderAll() {
 }
 
 // ===================================================================
-// MIDSEASON tab: awards, schedule what-ifs, playoff odds, power
+// SEASON RECAP tab (id 'midseason'): standings, awards, schedule what-ifs, power
 // rankings with movement, and a recap card for every team. Everything
 // is computed in the browser from DATA, so it updates as weeks finalize.
 // ===================================================================
@@ -1615,7 +1615,7 @@ function midTable(conf, maxWeek, G) {
 
 function midLastWeek(G, conf) {
   const ws = Object.values(G[conf] || {}).map(g => g.length ? g[g.length - 1].week : 0);
-  return ws.length ? Math.max(...ws) : 0;
+  return ws.length ? Math.min(REG_SEASON_WEEKS, Math.max(...ws)) : 0;
 }
 
 // ---------- playoff odds (Monte Carlo) ----------
@@ -1626,7 +1626,7 @@ function midRandn() {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 function midOdds(conf, G) {
-  const rows = midTable(conf, 99, G);
+  const rows = midTable(conf, REG_SEASON_WEEKS, G);
   if (!rows.length) return null;
   const played = Math.max(...rows.map(r => r.g.length));
   const remaining = Math.max(0, REG_SEASON_WEEKS - played);
@@ -1698,7 +1698,7 @@ function midPlayers(conf) {
 }
 
 function midAwards(conf, G) {
-  const rows = midTable(conf, 99, G).filter(r => r.g.length >= 2);
+  const rows = midTable(conf, REG_SEASON_WEEKS, G).filter(r => r.g.length >= 2);
   if (rows.length < 2) return '';
   const cards = [];
   const add = (label, team, detail) => cards.push({ label, team, detail });
@@ -1734,7 +1734,7 @@ function midAwards(conf, G) {
 
 function midPower(conf, G) {
   const last = midLastWeek(G, conf);
-  const now = midTable(conf, 99, G);
+  const now = midTable(conf, REG_SEASON_WEEKS, G);
   const prevWeek = Math.max(1, last - 3);
   const prev = last > 1 ? midTable(conf, prevWeek, G) : now;
   const pr = {}; prev.forEach(r => { pr[r.name] = r.rank; });
@@ -1828,7 +1828,7 @@ function midWhatIfSummary(conf, G) {
 function midOddsTable(conf, G) {
   const o = midOdds(conf, G);
   if (!o) return '<p style="color:var(--muted);">Not enough games yet.</p>';
-  const rows = midTable(conf, 99, G).map(r => ({ r, o: o.res[r.name] })).sort((a, b) => b.o.playoff - a.o.playoff || b.o.wins - a.o.wins);
+  const rows = midTable(conf, REG_SEASON_WEEKS, G).map(r => ({ r, o: o.res[r.name] })).sort((a, b) => b.o.playoff - a.o.playoff || b.o.wins - a.o.wins);
   const p = v => v >= 0.995 ? '>99%' : v < 0.005 ? '<1%' : Math.round(v * 100) + '%';
   const body = rows.map(({ r, o: x }) => `<tr><td class="standings-team">${r.name}</td>
     <td class="standings-record"><span class="win">${r.wins}</span>-<span class="loss">${r.losses}</span></td>
@@ -1840,7 +1840,7 @@ function midOddsTable(conf, G) {
 }
 
 function midRecaps(conf, G) {
-  const rows = midTable(conf, 99, G);
+  const rows = midTable(conf, REG_SEASON_WEEKS, G);
   if (!rows.length) return '';
   const o = midOdds(conf, G);
   const P = midPlayers(conf);
@@ -1888,22 +1888,63 @@ function midRecaps(conf, G) {
   return `<div class="recap-grid">${cards}</div>`;
 }
 
+function recapStandings(conf, G) {
+  const o = playoffSim(conf, G);
+  if (!o) return '<p style="color:var(--muted);">Division data missing.</p>';
+  const list = o.rows.map((r, i) => ({ r, div: o.divs[i], t: o.today[r.name] }));
+  list.sort((a, b) => (a.t ? a.t.seed : 99) - (b.t ? b.t.seed : 99) || b.r.wins - a.r.wins || b.r.pf - a.r.pf);
+  const body = list.map(e => {
+    const lap = o.LAP[conf + '|' + e.r.name] || { w: 0, l: 0 };
+    const g = e.r.g.length, exp = g ? e.r.apPct * g : 0, luck = e.r.wins - exp;
+    return `<tr${e.t ? '' : ' style="opacity:.85"'}><td class="standings-rank">${e.t ? '#' + e.t.seed : '–'}</td>
+      <td class="standings-team">${e.r.name}</td>
+      <td style="color:var(--muted);font-size:12px;white-space:nowrap">${e.t ? e.t.route : 'Missed'}</td>
+      <td style="color:var(--muted);font-size:12px;white-space:nowrap">${e.div.replace('Chapter ', 'Ch ')}</td>
+      <td class="standings-record"><span class="win">${e.r.wins}</span>-<span class="loss">${e.r.losses}</span></td>
+      <td>${e.r.pf.toFixed(1)}</td><td>${e.r.pa.toFixed(1)}</td><td>${e.r.apW}-${e.r.apL}</td><td>${lap.w}-${lap.l}</td>
+      <td>${luck >= 0 ? '<span class="luck-pos">+' : '<span class="luck-neg">'}${luck.toFixed(1)}</span></td></tr>`;
+  }).join('');
+  return `<div class="mid-scroll"><table class="standings-table"><thead><tr><th>Seed</th><th>Team</th><th>Route</th><th>Division</th><th>Record</th><th>PF</th><th>PA</th><th title="Record vs. the other 11 teams in the conference each week">All-Play (12)</th><th title="Record vs. all 24 teams in the MFL league each week">All-Play (24)</th><th title="Wins minus expected wins from the 12-team all-play record">Luck</th></tr></thead><tbody>${body}</tbody></table></div>
+    <p class="allplay-note">Six per conference qualify: 3 division winners, the next 2 best by wins (ties by points), then the best 24-team all-play record among the rest. Seeds go by wins, then points.${o.remaining > 0 ? ' Regular season not finished — this is the standing as of now.' : ''}</p>`;
+}
+function recapMovers(conf, G) {
+  const rows = midTable(conf, REG_SEASON_WEEKS, G).filter(r => r.g.length >= 4).map(r => {
+    const h = Math.floor(r.g.length / 2), a = r.g.slice(0, h).map(x => x.pf), b = r.g.slice(-h).map(x => x.pf);
+    return { name: r.name, first: midMean(a), last: midMean(b), d: midMean(b) - midMean(a), h };
+  }).sort((x, y) => y.d - x.d);
+  if (!rows.length) return '';
+  const row = x => [x.name, x.first.toFixed(1), x.last.toFixed(1), (x.d >= 0 ? '+' : '') + x.d.toFixed(1)];
+  const H = ['Team', 'First half avg', 'Second half avg', 'Change'];
+  return `<div class="hub-section-title">Most Improved &amp; Biggest Slide — ${conf}</div>
+    <p class="allplay-note" style="margin-top:0">Average weekly score in the second half of the regular season vs. the first half, same rule for every team.</p>
+    <b style="font-size:13px">Risers</b>${statTable(H, rows.slice(0, 3).map(row))}
+    <b style="font-size:13px">Fallers</b>${statTable(H, rows.slice(-3).reverse().map(row))}`;
+}
 function renderMidseason() {
   const el = document.getElementById('midseason');
   const G = midGames();
   if (!G[currentConf]) { el.innerHTML = '<p style="color:var(--muted);">No completed games yet.</p>'; return; }
   const wk = midLastWeek(G, currentConf);
+  const aw = Math.min(awardsWeek, REG_SEASON_WEEKS);
   el.innerHTML = `
-    <div class="hub-section-title">Midseason Awards — ${currentConf} · through Week ${wk}</div>
+    <div class="hub-section-title">Regular Season Recap — ${currentConf} · Weeks 1–${wk}</div>
+    ${recapStandings(currentConf, G)}
+    <div class="hub-section-title">Season Awards — ${currentConf}</div>
     ${midAwards(currentConf, G)}
-    <div class="hub-section-title">Power Rankings — ${currentConf}</div>
+    <div class="hub-section-title">Luck of the Draw — ${currentConf}</div>
+    ${renderLuckAwards(currentConf)}
+    ${recapMovers(currentConf, G)}
+    <div class="hub-section-title">Final Power Rankings — ${currentConf}</div>
     ${midPower(currentConf, G)}
-    <div class="hub-section-title">Playoff Odds — ${currentConf}</div>
-    ${renderPlayoffPicture(currentConf)}
     <div class="hub-section-title">What If You Had Their Schedule? — ${currentConf}</div>
     ${midWhatIf(currentConf, G)}
     <div class="hub-section-title">Team Report Cards — ${currentConf}</div>
-    ${midRecaps(currentConf, G)}`;
+    ${midRecaps(currentConf, G)}
+    <div class="hub-section-title">Weekly Awards — ${currentConf}</div>
+    <div class="awards-week-picker">${WEEKS_WITH_DATA.filter(w => w <= REG_SEASON_WEEKS).map(w => `<button class="awards-week-btn${w === aw ? ' active' : ''}" onclick="awardsWeek=${w};renderAll();">Wk ${w}</button>`).join('')}</div>
+    ${renderAwards(currentConf, aw)}
+    <div class="hub-section-title">Site Prediction Record</div>
+    ${renderPredictionRecord()}`;
 }
 
 // ===================================================================
@@ -1935,6 +1976,7 @@ const PLAYOFF_SIMS = 8000;
 function leagueAllPlay() {
   const byKey = {}, out = {};
   statGames().forEach(g => {
+    if (g.week > REG_SEASON_WEEKS) return;
     const k = g.week + '|' + LEAGUE_GROUP[g.conf];
     (byKey[k] = byKey[k] || []).push({ conf: g.conf, team: g.a, s: g.sa }, { conf: g.conf, team: g.b, s: g.sb });
   });
@@ -1968,7 +2010,7 @@ function pickQualifiers(w, pf, ap, divs) {
 }
 
 function playoffSim(conf, G) {
-  const rows = midTable(conf, 99, G);
+  const rows = midTable(conf, REG_SEASON_WEEKS, G);
   if (!rows.length) return null;
   const divs = rows.map(r => divisionOf(conf, r.name));
   if (divs.some(d => !d)) return null;
@@ -1991,7 +2033,7 @@ function playoffSim(conf, G) {
   }
   const LAP = leagueAllPlay();
   const partnerConf = Object.keys(LEAGUE_GROUP).find(c => c !== conf && LEAGUE_GROUP[c] === LEAGUE_GROUP[conf]);
-  const prow = partnerConf && G[partnerConf] ? midTable(partnerConf, 99, G) : [];
+  const prow = partnerConf && G[partnerConf] ? midTable(partnerConf, REG_SEASON_WEEKS, G) : [];
   const pMean = midMean(prow.flatMap(r => r.g.map(x => x.pf)));
   const pmu = prow.map(r => (r.g.length * midMean(r.g.map(x => x.pf)) + 4 * pMean) / (r.g.length + 4));
   const base = { w: rows.map(r => r.wins), pf: rows.map(r => r.pf), ap: rows.map(r => (LAP[conf + '|' + r.name] || { w: 0 }).w) };
@@ -2029,91 +2071,6 @@ function playoffSim(conf, G) {
   return { rows, divs, res, today, remaining, played, realWeeks, LAP };
 }
 
-
-// ===================================================================
-// Bill's Playoff Preview (Week 12) — per-team scenario notes pulled from his article
-// and mapped by the commish. Static text shown as a column in the playoff table.
-// ===================================================================
-const BILL_PREVIEW = {
-  week: 12,
-  notes: {
-    DD: {
-      'Whiskey Creek Gadabouts': ['bye','Clinched a bye'],
-      'England Dragons': ['bye','Clinched a bye'],
-      'Titletown Tyrants': ['in','Clinched a playoff spot'],
-      'Atlanta Africans': ['in','Clinched a playoff spot'],
-      'Muskego Muskies': ['safe','Should have clinched long ago and now Week 12 actually matters, but still confidently in'],
-      'Minnesota Eternals': ['weird','Has to do the weird thing and root for Dan this weekend, but still likely in'],
-      'ToonTown Warlocks': ['chance',"You're telling me there's a chance"],
-      'Las Vegas Degenerates': ['chance',"You're telling me there's a chance"],
-      'Indiana Mayhem': ['out','Looking to the future'],
-      'California Nightmare': ['out','Looking to the future'],
-      'Littleton SilverBallers': ['out','Looking to the future'],
-      'Nevada Nighthawks': ['out','Looking to the future']
-    },
-    TT: {
-      'Philadelphia Pigskins': ['bye','Clinched a bye'],
-      'Colorado Crusaders': ['in','Clinched a playoff spot'],
-      'Rocky Mountain Oysters': ['in','Clinched a playoff spot'],
-      'Hatteras Bay Mad Goats': ['safe','More than likely in. At risk only if the Arsenic upset the Pigskins and the Steel Cats win (Arsenic would take the #5 seed)'],
-      'Tenafly Vipers': ['safe','More than likely in, but an Arsenic leap over the Mad Goats would likely end it (Vipers trail the Goats by 21 all-play games)'],
-      'Hamilton Steel Cats': ['safe','More than likely in. At risk only if the Arsenic upset the Pigskins, the Mad Goats win, and Alaska outscores them by 33+'],
-      'Alaska Arsenic': ['chance','Outside chance. Likely needs to upset the Pigskins; 6-6 won\'t do it (204.96 pts behind the Mad Goats, 19 all-play games behind the Vipers)'],
-      'Maplewood Doppelgangers': ['out','Eliminated'],
-      'Kane County Goon Squad': ['out','Eliminated'],
-      'San Francisco Golddiggers': ['out','Eliminated'],
-      'Tarpon Springs Redknights': ['out','Looking to the future'],
-      'Charm City Justice': ['out','Looking to the future']
-    }
-  },
-  tag: { bye: '🏆', in: '✅', safe: '👍', weird: '📣', chance: '🎲', out: '🔭' }
-};
-(function(){
-  const st = document.createElement('style');
-  st.textContent = `
-  .bp-cell{min-width:200px;max-width:300px;font-size:12px;line-height:1.35;white-space:normal}
-  .bp-tag{margin-right:5px}
-  .bp-bye .bp-t,.bp-in .bp-t{font-weight:600}
-  .bp-credit{font-size:13px;margin:10px 0 0;padding:8px 12px;border-left:3px solid var(--green);background:rgba(127,127,127,.08);border-radius:4px}`;
-  document.head.appendChild(st);
-})();
-function billNote(conf, name) {
-  const n = (BILL_PREVIEW.notes[conf] || {})[name];
-  return n ? `<span class="bp-${n[0]}"><span class="bp-tag">${BILL_PREVIEW.tag[n[0]]}</span><span class="bp-t">${n[1]}</span></span>` : '';
-}
-
-function renderPlayoffPicture(conf) {
-  const G = midGames();
-  if (!G[conf]) return '<p style="color:var(--muted);">No completed games yet.</p>';
-  const o = playoffSim(conf, G);
-  if (!o) return '<p style="color:var(--muted);">Division data missing for this conference.</p>';
-  const p = v => v >= 0.9995 ? '>99.9%' : v < 0.0005 ? '<0.1%' : v >= 0.995 ? '>99%' : v < 0.005 ? '<1%' : Math.round(v * 100) + '%';
-  const list = o.rows.map((r, i) => ({ r, div: o.divs[i], x: o.res[r.name], t: o.today[r.name] }));
-  list.sort((a, b) => (a.t ? a.t.seed : 99) - (b.t ? b.t.seed : 99) || b.x.make - a.x.make || b.r.wins - a.r.wins || b.r.pf - a.r.pf);
-  const status = e => e.x.make >= 0.9995 ? '<span class="luck-pos">In</span>' : e.x.make < 0.0005 ? '<span class="luck-neg">Out</span>' : '';
-  let outRank = 0;
-  const hasBill = !!BILL_PREVIEW.notes[conf];
-  const body = list.map(e => {
-    const seed = e.t ? '#' + e.t.seed : '–';
-    const route = e.t ? e.t.route : '';
-    if (!e.t) outRank++;
-    return `<tr${e.t ? '' : ' style="opacity:.85"'}>
-      <td class="standings-rank" style="white-space:nowrap">${seed} <span style="color:var(--muted);font-size:11px">${route}</span></td>
-      <td class="standings-team">${e.r.name}</td>
-      <td style="color:var(--muted);font-size:12px;white-space:nowrap">${e.div.replace('Chapter ', 'Ch ')}</td>
-      <td class="standings-record"><span class="win">${e.r.wins}</span>-<span class="loss">${e.r.losses}</span></td>
-      <td>${e.r.pf.toFixed(1)}</td>
-      <td>${(o.LAP[conf + '|' + e.r.name] || { w: 0, l: 0 }).w}-${(o.LAP[conf + '|' + e.r.name] || { w: 0, l: 0 }).l}</td>
-      <td><div class="odds-bar"><div style="width:${(e.x.make * 100).toFixed(0)}%"></div></div> <b>${p(e.x.make)}</b> ${status(e)}</td>
-      <td>${p(e.x.div)}</td><td>${p(e.x.bye)}</td><td>${p(e.x.seed1)}</td>${hasBill ? `<td class="bp-cell">${billNote(conf, e.r.name)}</td>` : ''}</tr>`;
-  }).join('');
-  return `<div class="mid-scroll"><table class="standings-table"><thead><tr>
-      <th title="Seed and route if the regular season ended today">Seed now</th><th>Team</th><th>Division</th><th>Record</th><th>PF</th><th title="Record vs. all 24 teams in the MFL league each week — the number used for the all-play spot">All-Play (24)</th><th>Make playoffs</th><th>Div. title</th><th>Bye</th><th>#1 seed</th>${hasBill ? '<th title="From Bill’s Playoff Preview article">Bill’s Preview ✍️</th>' : ''}
-    </tr></thead><tbody>${body}</tbody></table></div>
-    ${hasBill ? `<div class="bp-credit">The <b>Bill’s Preview</b> column comes from <b>Bill’s Playoff Preview</b> article (Week ${BILL_PREVIEW.week}); I mapped his scenarios onto the table. The percentages beside it are the site’s own simulation.</div>` : ''}
-    <p class="allplay-note">${PLAYOFF_SIMS.toLocaleString()} simulated finishes. ${o.remaining} regular-season week${o.remaining === 1 ? '' : 's'} left (through Week ${REG_SEASON_WEEKS}). ${o.realWeeks >= o.remaining ? 'Uses the real remaining schedule.' : 'Uses the real schedule where the sheet has it, random pairings otherwise.'}
-    Six per conference qualify: 3 division winners, then the next 2 best by wins (ties by points), then the best league-wide all-play record (vs. all 24 teams in the MFL league each week) among the rest. Seeds go by wins, then points. “In”/“Out” means virtually certain in the simulations (over 99.95% / under 0.05%). Future scores are drawn from each team's scoring average (blended with the conference's) and typical week-to-week swing.</p>`;
-}
 
 function renderPlayoffRules() {
   return `<div class="award-card" style="margin-top:18px;text-align:left;">
@@ -2318,12 +2275,88 @@ function renderLeagueStats() {
     ${calibrationTable(games)}`;
 }
 
+// ===================================================================
+// Playoff bracket (Weeks 13-16) — results only: seeds, call-outs, scores
+// ===================================================================
+// Playoff bracket (Weeks 13-16) — results only: seeds, call-outs, scores
+// ===================================================================
+const PO_ROUNDS = [[13, 'Round 1'], [14, 'Round 2'], [15, 'Conference Championship'], [16, 'Championship &amp; 3rd Place']];
+function poSeeds(o) {
+  const seeds = [];
+  o.rows.forEach(r => { const t = o.today[r.name]; if (t) seeds[t.seed - 1] = r.name; });
+  return seeds;
+}
+function bracketBlock(conf, seeds, label) {
+  const seedOf = {}; seeds.forEach((t, i) => { seedOf[t] = i + 1; });
+  const sfx = n => (n.match(/\(([A-Z]{2})\)\s*$/) || [])[1];
+  const inBracket = m => {
+    const a = stripConf(m.teamA), b = stripConf(m.teamB);
+    return ((sfx(m.teamA) || m.conf) === conf && seedOf[a]) || ((sfx(m.teamB) || m.conf) === conf && seedOf[b]);
+  };
+  const seedBadge = (t, c) => (seedOf[t] && c === conf) ? `<span class="pb-seed">${seedOf[t]}</span>` : '<span class="pb-seed pb-x"></span>';
+  const card = (m, inferred) => {
+    const a = stripConf(m.teamA), b = stripConf(m.teamB);
+    const fin = !m.pending && typeof m.actualTotalA === 'number' && typeof m.actualTotalB === 'number';
+    const aw = fin && m.actualTotalA > m.actualTotalB, bw = fin && m.actualTotalB > m.actualTotalA;
+    const side = (nm, raw, sc, win, lose) => `<div class="pb-row${win ? ' pb-win' : ''}${lose ? ' pb-lose' : ''}">${seedBadge(nm, sfx(raw) || m.conf)}<span class="pb-name">${nm}</span><span class="pb-score">${fin ? sc.toFixed(1) : ''}</span></div>`;
+    return `<div class="pb-card">${side(a, m.teamA, m.actualTotalA, aw, bw)}${side(b, m.teamB, m.actualTotalB, bw, aw)}${fin ? '' : '<div class="pb-sub">Not final</div>'}</div>`;
+  };
+  const slot = (a, b) => `<div class="pb-card"><div class="pb-row"><span class="pb-seed">${seedOf[a]}</span><span class="pb-name">${a}</span></div><div class="pb-row"><span class="pb-seed">${seedOf[b]}</span><span class="pb-name">${b}</span></div><div class="pb-sub">Not final</div></div>`;
+  const tbd = txt => `<div class="pb-card pb-tbd"><div class="pb-row"><span class="pb-name">${txt}</span></div></div>`;
+  const cols = PO_ROUNDS.map(([wk, rl]) => {
+    const ms = DATA.filter(m => m.week === wk && inBracket(m));
+    let body = ms.map(card).join('');
+    if (wk === 13) {
+      const busy = new Set(); ms.forEach(m => { busy.add(stripConf(m.teamA)); busy.add(stripConf(m.teamB)); });
+      const g3 = ms.length > 0 && busy.has(seeds[2]);
+      const left = seeds.slice(2, 6).filter(t => !busy.has(t));
+      if (g3 && left.length === 2) body += slot(left[0], left[1]);
+      else if (left.length) body += tbd(`Call-out pending — #${seedOf[seeds[2]]} ${seeds[2]} picks from #${seedOf[seeds[3]]}, #${seedOf[seeds[4]]}, #${seedOf[seeds[5]]}; the other two play`);
+      body = `<div class="pb-bye">Bye: ${seeds.slice(0, 2).map(t => `<span class="pb-seed">${seedOf[t]}</span> ${t}`).join(' &nbsp; ')}</div>` + body;
+    } else if (!ms.length) body = tbd('To be set');
+    return `<div class="pb-col"><div class="pb-head">Week ${wk} · ${rl}</div>${body}</div>`;
+  }).join('');
+  return `<div class="hub-section-title">${label}</div><div class="pb-wrap">${cols}</div>`;
+}
+function renderPlayoffBracket(conf, o) {
+  const seeds = poSeeds(o);
+  if (seeds.filter(Boolean).length < 6) return '';
+  const out = o.rows.filter(r => !o.today[r.name]).sort((x, y) => y.wins - x.wins || y.pf - x.pf);
+  const consol = out.map(r => r.name);
+  const seedRows = (list, startLabel) => list.map((t, i) => {
+    const r = o.rows.find(x => x.name === t);
+    return `<tr><td class="standings-rank">${i + 1}</td><td class="standings-team">${t}</td><td style="color:var(--muted);font-size:12px">${o.today[t] ? o.today[t].route : ''}</td><td class="standings-record"><span class="win">${r.wins}</span>-<span class="loss">${r.losses}</span></td><td>${r.pf.toFixed(1)}</td></tr>`;
+  }).join('');
+  const tbl = list => `<div class="mid-scroll"><table class="standings-table"><thead><tr><th>Seed</th><th>Team</th><th>Route</th><th>Record</th><th>PF</th></tr></thead><tbody>${seedRows(list)}</tbody></table></div>`;
+  return `<style>
+    .pb-wrap{display:flex;gap:14px;overflow-x:auto;padding-bottom:8px;align-items:flex-start}
+    .pb-col{flex:0 0 235px}
+    .pb-head{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:8px}
+    .pb-card{border:1px solid rgba(127,127,127,.35);border-radius:8px;margin:0 0 10px;overflow:hidden;background:rgba(127,127,127,.06)}
+    .pb-row{display:flex;align-items:center;gap:8px;padding:8px 10px;font-size:13px}
+    .pb-row+.pb-row{border-top:1px solid rgba(127,127,127,.25)}
+    .pb-name{flex:1}.pb-score{font-weight:600;font-variant-numeric:tabular-nums}
+    .pb-win{font-weight:700;background:rgba(80,200,120,.14)}.pb-lose{opacity:.6}
+    .pb-seed{display:inline-block;min-width:20px;text-align:center;font-size:11px;font-weight:700;background:var(--green);color:#0b1d12;border-radius:5px;padding:1px 4px}
+    .pb-x{visibility:hidden}
+    .pb-sub{font-size:11px;color:var(--muted);padding:0 10px 7px}
+    .pb-tbd{border-style:dashed;background:none}.pb-tbd .pb-row{color:var(--muted);font-size:12px}
+    .pb-bye{font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.7}
+  </style>
+  ${bracketBlock(conf, seeds, conf + ' Playoff Bracket')}
+  ${bracketBlock(conf, consol, conf + ' Consolation Bracket')}
+  <p class="allplay-note">Consolation bracket: the six teams that missed the cut, seeded by wins, then points, with the same format.</p>
+  <div class="hub-section-title">Final Regular-Season Seeding — ${conf}</div>${tbl(seeds)}
+  <div class="hub-section-title">Consolation Seeding — ${conf}</div>${tbl(consol)}`;
+}
+
 function renderPlayoffTab() {
   const el = document.getElementById('playoffTab');
-  el.innerHTML = `
-    <div class="hub-section-title">Playoff Picture — ${currentConf} · Weeks 13–16</div>
-    ${renderPlayoffPicture(currentConf)}
-    ${renderPlayoffRules()}`;
+  const G = midGames();
+  const o = G[currentConf] ? playoffSim(currentConf, G) : null;
+  const done = !!o && o.remaining === 0;
+  el.innerHTML = done ? renderPlayoffBracket(currentConf, o) + renderPlayoffRules()
+    : `<div class="hub-section-title">Playoffs — ${currentConf}</div><p style="color:var(--muted);">The bracket is set once the regular season ends (Week ${REG_SEASON_WEEKS}).</p>${renderPlayoffRules()}`;
 }
 
 renderAll();
