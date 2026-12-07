@@ -738,11 +738,30 @@
   .live-vs { font-size: 10px; color: var(--muted); text-transform: uppercase; }
   .live-note { font-size: 11px; color: var(--muted); margin-top: 8px; }
 
-#loading-veil{position:fixed;inset:0;z-index:9999;background:var(--bg,#0b1220);color:#cbd5e1;display:flex;align-items:center;justify-content:center;font:600 16px system-ui,sans-serif;text-align:center;padding:20px}
+
+/* ---- loading skeletons ---- */
+@keyframes sk-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+.sk { display:block; border-radius:6px; background: linear-gradient(90deg, rgba(127,127,127,.14) 25%, rgba(127,127,127,.28) 37%, rgba(127,127,127,.14) 63%); background-size: 400% 100%; animation: sk-shimmer 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
+.sk-wrap { max-width: 960px; margin: 0 auto; padding: 16px 24px; }
+.sk-row { display:flex; gap:10px; flex-wrap:wrap; margin: 10px 0; }
+.sk-chip { height: 30px; width: 64px; border-radius: 4px; }
+.sk-title { height: 22px; width: 220px; margin: 18px 0 12px; }
+.sk-card { border:1px solid var(--line, rgba(127,127,127,.3)); border-radius:10px; padding:14px; margin: 10px 0; }
+.sk-line { height: 14px; margin: 9px 0; }
+.sk-cols { display:flex; gap:14px; overflow:hidden; }
+.sk-col { flex: 0 0 235px; }
+.sk-pill { height: 44px; flex: 1 1 140px; border-radius: 8px; }
+/* ---- week selector: buttons on desktop, dropdown on mobile ---- */
+.week-select { display:none; font-family:'Barlow Condensed',sans-serif; font-weight:600; font-size:16px; padding:8px 12px; border-radius:6px; border:1px solid var(--line, rgba(127,127,127,.4)); background: var(--card, transparent); color: var(--text); width: 100%; max-width: 320px; }
+@media (max-width: 640px) {
+  .week-row .week-btn, .awards-week-picker .awards-week-btn { display:none; }
+  .week-row .week-select, .awards-week-picker .week-select { display:block; }
+  .week-row { padding: 12px 16px 0; }
+}
 </style>
 </head>
 <body>
-<div id="loading-veil">Loading the latest week…</div>
 
 <header>
   <h1 class="display" id="pageTitle">Matchup Breakdowns</h1>
@@ -756,6 +775,7 @@
 <div class="record-banner" id="recordBanner"></div>
 <div class="matchup-row" id="matchupRow"></div>
 
+<div id="skeleton" style="display:none;"></div>
 <main id="main"></main>
 
 <div class="league-section" id="leagueSection"></div>
@@ -776,7 +796,8 @@ let WEEKS_WITH_DATA = [1, 2, 3, 4, 5, 6]; // recomputed when live data loads
 const TOTAL_WEEKS = 17;
 
 let currentWeek = Math.max(...WEEKS_WITH_DATA);
-let currentConf = "TT";
+const CONF_KEY = "rw_conf";
+let currentConf = (() => { try { const c = localStorage.getItem(CONF_KEY); return ["TT","RR","DD","PP"].includes(c) ? c : "TT"; } catch (e) { return "TT"; } })();
 let currentIdx = 0;
 let currentPosIdx = 0;
 let currentMode = "playoffs"; // "playoffs" | "matchups" | "midseason" (Season Recap) | "stats"
@@ -888,6 +909,19 @@ function weekStatus(w) {
 function renderWeekRow() {
   const el = document.getElementById('weekRow');
   el.innerHTML = '';
+  const sel = document.createElement('select');
+  sel.className = 'week-select';
+  sel.setAttribute('aria-label', 'Select week');
+  for (let w = 1; w <= TOTAL_WEEKS; w++) {
+    const has = WEEKS_WITH_DATA.includes(w);
+    const st = has ? weekStatus(w) : 'future';
+    const o = document.createElement('option');
+    o.value = w; o.disabled = !has; o.selected = w === currentWeek;
+    o.textContent = 'Week ' + w + (st === 'completed' ? ' · final' : st === 'in-progress' ? ' · in progress' : '');
+    sel.appendChild(o);
+  }
+  sel.onchange = () => { currentWeek = Number(sel.value); currentIdx = 0; currentPosIdx = 0; renderAll(); };
+  el.appendChild(sel);
   for (let w = 1; w <= TOTAL_WEEKS; w++) {
     const has = WEEKS_WITH_DATA.includes(w);
     const status = has ? weekStatus(w) : 'future';
@@ -1209,9 +1243,15 @@ function renderSeasonHub() {
     ${renderLuckAwards(currentConf)}
 
     <div class="hub-section-title">Weekly Awards — ${currentConf}</div>
-    <div class="awards-week-picker">${weekPicker}</div>
+    <div class="awards-week-picker">${weekPickerHtml(WEEKS_WITH_DATA, awardsWeek)}</div>
     ${renderAwards(currentConf, awardsWeek)}
   `;
+}
+
+function weekPickerHtml(weeks, active) {
+  // buttons on desktop, a dropdown on phones (CSS decides which one shows)
+  return weeks.map(w => `<button class="awards-week-btn${w === active ? ' active' : ''}" onclick="awardsWeek=${w};renderAll();">Wk ${w}</button>`).join('')
+    + `<select class="week-select" aria-label="Select week" onchange="awardsWeek=Number(this.value);renderAll();">${weeks.map(w => `<option value="${w}"${w === active ? ' selected' : ''}>Week ${w}</option>`).join('')}</select>`;
 }
 
 function renderConfToggle() {
@@ -1221,7 +1261,7 @@ function renderConfToggle() {
     const btn = document.createElement('button');
     btn.className = 'conf-btn' + (conf === currentConf ? ' active' : '');
     btn.textContent = conf;
-    btn.onclick = () => { currentConf = conf; currentIdx = 0; currentPosIdx = 0; renderAll(); };
+    btn.onclick = () => { currentConf = conf; try { localStorage.setItem(CONF_KEY, conf); } catch (e) {} currentIdx = 0; currentPosIdx = 0; renderAll(); };
     el.appendChild(btn);
   });
 }
@@ -1497,9 +1537,41 @@ function renderLeagueSection() {
   `;
 }
 
+// Loading state: 'loading' until the first data arrives (or the feed fails), then 'ready'.
+// matchupsReady flips earlier, when the small matchups feed lands before the big players feed.
+let dataState = 'loading';
+let matchupsReady = false;
+const SK = {
+  line: (w) => `<span class="sk sk-line" style="width:${w || 100}%"></span>`,
+  chips: (n) => `<div class="sk-row">${Array.from({ length: n }, () => '<span class="sk sk-chip"></span>').join('')}</div>`,
+  title: () => '<span class="sk sk-title"></span>',
+  card: (rows) => `<div class="sk-card">${Array.from({ length: rows }, (_, i) => SK.line(i === 0 ? 55 : 90 - (i % 3) * 18)).join('')}</div>`,
+  table: (rows) => `<div class="sk-card">${Array.from({ length: rows }, () => SK.line(100)).join('')}</div>`,
+  pills: (n) => `<div class="sk-row">${Array.from({ length: n }, () => '<span class="sk sk-pill"></span>').join('')}</div>`
+};
+function skeletonHtml(mode) {
+  const wrap = inner => `<div class="sk-wrap" aria-busy="true" aria-label="Loading">${inner}</div>`;
+  if (mode === 'playoffs') {
+    const col = `<div class="sk-col">${SK.line(60)}${SK.card(2)}${SK.card(2)}</div>`;
+    return wrap(SK.title() + `<div class="sk-cols">${col}${col}${col}${col}</div>` + SK.title() + SK.table(6));
+  }
+  if (mode === 'matchups') return wrap(SK.pills(6) + SK.card(3) + SK.card(6) + SK.card(6));
+  if (mode === 'midseason') return wrap(SK.title() + SK.table(13) + SK.title() + SK.card(4) + SK.card(4) + SK.title() + SK.table(8));
+  return wrap(SK.title() + SK.table(8) + SK.title() + SK.table(8) + SK.title() + SK.table(8));
+}
 function renderAll() {
   renderModeToggle();
   renderConfToggle();
+  if (dataState === 'loading') {
+    ['weekRow','recordBanner','matchupRow','main','leagueSection','seasonHub','midseason','playoffTab','leagueStats'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = 'none'; });
+    const wr = document.getElementById('weekRow');
+    if (currentMode === 'matchups' && matchupsReady) { wr.style.display = ''; renderWeekRow(); }
+    const sk = document.getElementById('skeleton');
+    sk.innerHTML = skeletonHtml(currentMode);
+    sk.style.display = '';
+    return;
+  }
+  document.getElementById('skeleton').style.display = 'none';
 
   const weekRowEl = document.getElementById('weekRow');
   const recordBannerEl = document.getElementById('recordBanner');
@@ -1941,7 +2013,7 @@ function renderMidseason() {
     <div class="hub-section-title">Team Report Cards — ${currentConf}</div>
     ${midRecaps(currentConf, G)}
     <div class="hub-section-title">Weekly Awards — ${currentConf}</div>
-    <div class="awards-week-picker">${WEEKS_WITH_DATA.filter(w => w <= REG_SEASON_WEEKS).map(w => `<button class="awards-week-btn${w === aw ? ' active' : ''}" onclick="awardsWeek=${w};renderAll();">Wk ${w}</button>`).join('')}</div>
+    <div class="awards-week-picker">${weekPickerHtml(WEEKS_WITH_DATA.filter(w => w <= REG_SEASON_WEEKS), aw)}</div>
     ${renderAwards(currentConf, aw)}
     <div class="hub-section-title">Site Prediction Record</div>
     ${renderPredictionRecord()}`;
@@ -2528,6 +2600,9 @@ function setLiveStatus(kind) {
   if (kind === "live") {
     el.textContent = "Live from the league sheet · checked " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     el.className = "live-status ok";
+  } else if (kind === "cached") {
+    el.textContent = "Showing saved data while the latest loads…";
+    el.className = "live-status";
   } else if (kind === "error") {
     el.textContent = "Live feed unavailable, showing the last saved data";
     el.className = "live-status warn";
@@ -2559,30 +2634,58 @@ setTimeout(dropVeil, 30000);
 async function refreshLive() {
   try { await refreshLiveInner(); } finally { dropVeil(); }
 }
-async function refreshLiveInner() {
-  if (!LIVE.playersCsv || !LIVE.matchupsCsv) { setLiveStatus("none"); return; }
+const CACHE_KEY = "rw_csv_cache_v1";
+function applyLive(pt, mt) {
+  FUTURE = csvToObjects(mt).filter(r => Number(r.week) >= FROZEN_MAX_WEEK + 1);
+  const live = buildLiveMatchups(csvToObjects(pt), csvToObjects(mt), FROZEN_MAX_WEEK + 1);
+  const prevMax = Math.max(...WEEKS_WITH_DATA);
+  DATA = FROZEN_DATA.concat(live);
+  WEEKS_WITH_DATA = Array.from(new Set(DATA.map(m => m.week))).sort((a, b) => a - b);
+  const newMax = Math.max(...WEEKS_WITH_DATA);
+  if (!WEEKS_WITH_DATA.includes(currentWeek) || (newMax > prevMax && currentWeek === prevMax)) currentWeek = newMax;
+  if (!WEEKS_WITH_DATA.includes(awardsWeek) || (newMax > prevMax && awardsWeek === prevMax)) awardsWeek = newMax;
+  currentIdx = Math.min(currentIdx, Math.max(0, confMatchups(currentConf).length - 1));
+  dataState = 'ready';
+  renderAll();
+}
+function loadCache() {
   try {
-    const [pt, mt] = await Promise.all([fetchCsvText(LIVE.playersCsv), fetchCsvText(LIVE.matchupsCsv)]);
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (c && c.pt && c.mt) { lastLiveHash = hashText(c.pt) + "|" + hashText(c.mt); applyLive(c.pt, c.mt); setLiveStatus("cached"); return true; }
+  } catch (e) {}
+  return false;
+}
+async function refreshLiveInner() {
+  if (!LIVE.playersCsv || !LIVE.matchupsCsv) { setLiveStatus("none"); dataState = 'ready'; renderAll(); return; }
+  try {
+    // start both downloads together; the small matchups feed lands first and unlocks the week picker
+    const mtP = fetchCsvText(LIVE.matchupsCsv);
+    const ptP = fetchCsvText(LIVE.playersCsv);
+    ptP.catch(() => {});
+    const mt = await mtP;
+    if (dataState === 'loading') {
+      const weeks = new Set(WEEKS_WITH_DATA);
+      csvToObjects(mt).forEach(r => { const w = Number(r.week); if (w) weeks.add(w); });
+      WEEKS_WITH_DATA = Array.from(weeks).sort((a, b) => a - b);
+      if (!WEEKS_WITH_DATA.includes(currentWeek) || currentWeek === 6) currentWeek = Math.max(...WEEKS_WITH_DATA);
+      matchupsReady = true;
+      renderAll();
+    }
+    const pt = await ptP;
     setLiveStatus("live");
     const h = hashText(pt) + "|" + hashText(mt);
-    if (h === lastLiveHash) return;
+    if (h === lastLiveHash && dataState === 'ready') return;
     lastLiveHash = h;
-    FUTURE = csvToObjects(mt).filter(r => Number(r.week) >= FROZEN_MAX_WEEK + 1);
-    const live = buildLiveMatchups(csvToObjects(pt), csvToObjects(mt), FROZEN_MAX_WEEK + 1);
-    const prevMax = Math.max(...WEEKS_WITH_DATA);
-    DATA = FROZEN_DATA.concat(live);
-    WEEKS_WITH_DATA = Array.from(new Set(DATA.map(m => m.week))).sort((a, b) => a - b);
-    const newMax = Math.max(...WEEKS_WITH_DATA);
-    if (!WEEKS_WITH_DATA.includes(currentWeek) || (newMax > prevMax && currentWeek === prevMax)) currentWeek = newMax;
-    if (!WEEKS_WITH_DATA.includes(awardsWeek) || (newMax > prevMax && awardsWeek === prevMax)) awardsWeek = newMax;
-    currentIdx = Math.min(currentIdx, Math.max(0, confMatchups(currentConf).length - 1));
-    renderAll();
+    applyLive(pt, mt);
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ pt, mt, ts: Date.now() })); } catch (e) { /* storage full or blocked: fine */ }
   } catch (err) {
     console.warn("Live refresh failed", err);
     setLiveStatus("error");
+    if (dataState === 'loading') { dataState = 'ready'; renderAll(); }
   }
 }
 
+if (!loadCache()) renderAll();
 refreshLive();
 setInterval(refreshLive, LIVE.pollMs);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshLive(); });
